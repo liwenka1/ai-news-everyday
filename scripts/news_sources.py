@@ -63,6 +63,7 @@ def releases(repo, day):
 def collect_leads(day):
     sources = {
         "OpenAI": rss("OpenAI", "https://openai.com/news/rss.xml", day),
+        "Berkeley BAIR": rss("Berkeley BAIR", "https://bair.berkeley.edu/blog/feed.xml", day),
         "量子位": rss("量子位", "https://www.qbitai.com/feed", day, pages=5),
         "vLLM": releases("vllm-project/vllm", day),
         "Transformers": releases("huggingface/transformers", day),
