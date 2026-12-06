@@ -1,0 +1,102 @@
+name: AI 新闻日报
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+      timezone: Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      date:
+        description: 日报日期（YYYY-MM-DD），留空取北京时间昨天
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      file: ${{ steps.digest.outputs.file }}
+      artifact: daily-news-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 检查日期、来源与归档
+        run: python3 -m unittest discover -s tests
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: 安装 DeepCode
+        run: npm install --global --allow-scripts=@liwenkai/deepcode @liwenkai/deepcode@0.5.5
+      - name: 读取原始运行时间，跨日重试仍生成同一期
+        if: inputs.date == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          created=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          echo "AI_NEWS_RUN_CREATED_AT=$created" >> "$GITHUB_ENV"
+      - name: 生成并校验日报
+        id: digest
+        env:
+          REQUESTED_DATE: ${{ inputs.date }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          : "${DEEPSEEK_API_KEY:?请配置仓库 Actions Secret DEEPSEEK_API_KEY}"
+          file=$(python3 -m scripts.daily_news "$REQUESTED_DATE")
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daily-news-${{ github.run_attempt }}
+          path: ${{ steps.digest.outputs.file }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: generate
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.generate.outputs.artifact }}
+          path: ${{ runner.temp }}/daily-news
+      - name: 将本期 Markdown 提交到仓库
+        env:
+          REPORT: ${{ needs.generate.outputs.file }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          [[ "$REPORT" =~ ^daily/[0-9]{4}-[0-9]{2}-[0-9]{2}\.md$ ]]
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # 其他日期的补跑或人工提交可能在生成期间更新分支。
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "refs/heads/$BRANCH"
+            git switch --quiet --detach FETCH_HEAD
+            mkdir -p daily
+            cp "$RUNNER_TEMP/daily-news/${REPORT##*/}" "$REPORT"
+            git add -- "$REPORT"
+            if git diff --cached --quiet; then
+              echo "$REPORT 已是本次生成的版本"
+              exit 0
+            fi
+            git commit -m "归档 AI 新闻日报 ${REPORT##*/}"
+            if git push origin "HEAD:refs/heads/$BRANCH"; then
+              exit 0
+            fi
+            echo "第 $attempt 次推送失败" >&2
+          done
+          exit 1
