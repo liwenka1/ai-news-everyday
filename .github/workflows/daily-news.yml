@@ -75,6 +75,7 @@ jobs:
           path: ${{ runner.temp }}/daily-news
       - name: 将本期 Markdown 提交到仓库
         env:
+          TZ: Asia/Shanghai
           REPORT: ${{ needs.generate.outputs.file }}
           BRANCH: ${{ github.ref_name }}
         run: |
