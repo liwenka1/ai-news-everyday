@@ -38,6 +38,46 @@ class DailyNewsTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 news.report_date(invalid)
 
+    def test_scheduled_checks_retry_only_yesterday_until_archived(self):
+        def check_at(anchor):
+            with (
+                patch.dict("os.environ", {"AI_NEWS_RUN_CREATED_AT": anchor}),
+                patch("sys.argv", ["daily_news", "--plan", "missing", ""]),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                news.main()
+                return output.getvalue().strip()
+
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            with patch.object(news, "ROOT", root), patch.object(news, "generate") as generate:
+                # The Dec 5 and 6 editions are absent throughout this test.
+                self.assertEqual(check_at("2026-12-07T16:00:00Z"), "2026-12-07")
+                self.assertEqual(check_at("2026-12-08T10:17:00Z"), "2026-12-07")
+                news.archive(date(2026, 12, 7), "已归档", root / "daily")
+                self.assertEqual(check_at("2026-12-08T15:59:59Z"), "")
+                self.assertEqual(check_at("2026-12-08T16:00:00Z"), "2026-12-08")
+                generate.assert_not_called()
+
+    def test_a_full_day_of_missed_triggers_leaves_the_older_gap_for_manual_runs(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            news.archive(DAY, "首期", root / "daily")
+            for mode, requested, expected in [
+                ("missing", "", "2026-12-08"),
+                ("regenerate", "", "2026-12-08"),
+                ("regenerate", "2026-12-05", "2026-12-05"),
+            ]:
+                with (
+                    self.subTest(mode=mode, date=requested),
+                    patch.object(news, "ROOT", root),
+                    patch.dict("os.environ", {"AI_NEWS_RUN_CREATED_AT": "2026-12-08T16:17:00Z"}),
+                    patch("sys.argv", ["daily_news", "--plan", mode, requested]),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    news.main()
+                    self.assertEqual(output.getvalue().strip(), expected)
+
     def test_only_successful_fetches_in_this_run_count(self):
         good, bad = story(1)["url"], story(2)["url"]
         calls = [

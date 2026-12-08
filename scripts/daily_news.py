@@ -166,8 +166,13 @@ def archive(day, markdown, directory):
 def main():
     parser = argparse.ArgumentParser(description="生成指定日期的中文 AI 新闻日报，默认取北京时间昨天")
     parser.add_argument("date", nargs="?", help="YYYY-MM-DD")
+    parser.add_argument("--plan", choices=("missing", "regenerate"), help="只输出本期需要生成的日期")
     args = parser.parse_args()
     day = report_date(args.date, os.environ.get("AI_NEWS_RUN_CREATED_AT"))
+    if args.plan:
+        if args.plan == "regenerate" or not (ROOT / "daily" / f"{day}.md").is_file():
+            print(day.isoformat())
+        return
     markdown = generate(day)
     print(archive(day, markdown, ROOT / "daily").relative_to(ROOT))
 
