@@ -12,6 +12,8 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
+from . import wechat
+from .deepcode_cli import latest_deepcode
 from .news_sources import BEIJING, collect_leads
 from .publication_time import publisher_timestamp
 
@@ -40,7 +42,7 @@ def source_key(url):
     return (parts.scheme, parts.netloc.lower(), parts.path.rstrip("/"), parts.query)
 
 
-def read_run(events):
+def read_run(events, require_fetch=True):
     """Bind each cited URL to a successful fetch in this particular DeepCode turn."""
     requests = {}
     fetched = set()
@@ -60,7 +62,7 @@ def read_run(events):
             report = payload
     if not report or report.get("status") != "finished":
         raise ValueError((report or {}).get("error") or "DeepCode 没有返回完整结果")
-    if not fetched:
+    if require_fetch and not fetched:
         raise ValueError("DeepCode 未成功读取新闻来源，请检查联网工具和 API 配置后补跑")
     answer = report["result"].strip()
     # Some models wrap even a JSON-only answer in a Markdown code fence.
@@ -123,28 +125,32 @@ def render(day, answer, fetched, lookup_time=None):
     return f"{heading}\n\n{body}\n"
 
 
-def generate(day):
+def ask_deepcode(binary, prompt, data, *, research):
+    with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events:
+        process = subprocess.run(
+            [
+                binary, "-p", prompt, "--new", "--permission-mode", "default",
+                "--output-format", "stream-json", "--timeout", "900" if research else "240",
+            ],
+            cwd=workspace,
+            env={**os.environ, "DEEP_CODE_APPROVAL_AUTO_ALLOW": "web_search,fetch_url" if research else ""},
+            input=json.dumps(data, ensure_ascii=False),
+            encoding="utf-8",
+            stdout=events,
+        )
+        events.seek(0)
+        result = read_run(events, require_fetch=research)
+        process.check_returncode()
+        return result
+
+
+def generate(day, binary):
     prompt = (ROOT / "prompts/daily-news.md").read_text(encoding="utf-8")
     tomorrow = day + timedelta(days=1)
     prompt = prompt.replace("{{date}}", day.isoformat()).replace("{{next_date}}", tomorrow.isoformat())
     leads = collect_leads(day)
     print(f"已找到 {len(leads)} 条带发布时间的线索，DeepCode 正在检索和核实原文", file=sys.stderr)
-    # The model researches in an empty workspace. Only this script writes the archive.
-    with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events:
-        process = subprocess.run(
-            [
-                "deepcode", "-p", prompt, "--new", "--permission-mode", "default",
-                "--output-format", "stream-json", "--timeout", "900",
-            ],
-            cwd=workspace,
-            env={**os.environ, "DEEP_CODE_APPROVAL_AUTO_ALLOW": "web_search,fetch_url"},
-            input=json.dumps(leads, ensure_ascii=False),
-            encoding="utf-8",
-            stdout=events,
-        )
-        events.seek(0)
-        answer, fetched = read_run(events)
-        process.check_returncode()
+    answer, fetched = ask_deepcode(binary, prompt, leads, research=True)
     feed_times = {source_key(lead["url"]): lead["published"] for lead in leads}
 
     def lookup_time(url):
@@ -163,18 +169,51 @@ def archive(day, markdown, directory):
     return target
 
 
+def edit_for_wechat(day, stories, binary):
+    if not stories:
+        edit = {"theme": "industry", "cover_line": "今天的新闻观察", "items": []}
+        return wechat.format_article(day, stories, edit, plain_text), edit
+    print(f"DeepCode 正在编辑 {len(stories)} 条已核验的新闻", file=sys.stderr)
+    prompt = (ROOT / "prompts/wechat.md").read_text(encoding="utf-8")
+    data = {"date": str(day), "items": stories}
+    for attempt in range(2):
+        edit, _ = ask_deepcode(binary, prompt, data, research=False)
+        try:
+            return wechat.format_article(day, stories, edit, plain_text), edit
+        except ValueError as error:
+            if attempt:
+                raise
+            print(f"请求 DeepCode 修改编辑稿：{error}", file=sys.stderr)
+            prompt += f"\n请修正上一稿的问题：{error}"
+
+
 def main():
     parser = argparse.ArgumentParser(description="生成指定日期的中文 AI 新闻日报，默认取北京时间昨天")
     parser.add_argument("date", nargs="?", help="YYYY-MM-DD")
     parser.add_argument("--plan", choices=("missing", "regenerate"), help="只输出本期需要生成的日期")
+    parser.add_argument("--from-archive", action="store_true", help="沿用这一期已归档的新闻和原文链接改稿")
     args = parser.parse_args()
     day = report_date(args.date, os.environ.get("AI_NEWS_RUN_CREATED_AT"))
+    directory = ROOT / "daily"
     if args.plan:
-        if args.plan == "regenerate" or not (ROOT / "daily" / f"{day}.md").is_file():
+        if args.plan == "regenerate" or not wechat.complete(directory, day):
             print(day.isoformat())
         return
-    markdown = generate(day)
-    print(archive(day, markdown, ROOT / "daily").relative_to(ROOT))
+    target = directory / f"{day}.md"
+    if args.from_archive and (day < wechat.FIRST_ISSUE or not target.is_file()):
+        raise ValueError("请指定已归档的公众号期次（自 2026-12-10 起）")
+    with latest_deepcode() as binary:
+        if day < wechat.FIRST_ISSUE:
+            target = archive(day, generate(day, binary), directory)
+        else:
+            if args.from_archive or (target.is_file() and not wechat.complete(directory, day)):
+                markdown = target.read_text(encoding="utf-8")
+            else:
+                markdown = generate(day, binary)
+            stories = wechat.archive_stories(markdown, day)
+            article, edit = edit_for_wechat(day, stories, binary)
+            target = wechat.save_edition(day, article, edit, directory, ROOT / "assets/cover-art.jpg")
+    print(target.relative_to(ROOT))
 
 
 if __name__ == "__main__":

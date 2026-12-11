@@ -118,6 +118,7 @@ class DailyNewsTests(unittest.TestCase):
             with (
                 patch.object(news, "ROOT", root),
                 patch("sys.argv", ["daily_news", DAY.isoformat()]),
+                patch.object(news, "latest_deepcode", return_value=contextlib.nullcontext("deepcode")),
                 patch.object(news, "generate", side_effect=["第一版", "第二版", ValueError("检索失败")]),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
@@ -128,6 +129,83 @@ class DailyNewsTests(unittest.TestCase):
             target = root / "daily/2026-12-05.md"
             self.assertEqual(list(target.parent.iterdir()), [target])
             self.assertEqual(target.read_text(encoding="utf-8"), "第二版")
+
+    def test_wechat_round_trip_keeps_original_sources_and_issue_number(self):
+        day = news.wechat.FIRST_ISSUE
+        markdown = (f"# AI 新闻日报 · {day}\n\n北京时间 · 共 1 条\n\n"
+                    "## 1. 一项研究\n\n研究团队公布测量结果。\n\n来源 · [原文](<https://example.com/a?x=1&y=2>)\n")
+        stories = news.wechat.archive_stories(markdown, day)
+        edit = {"theme": "research", "cover_line": "一项测量", "items": [
+            {"id": 1, "title": "团队公布新测量", "summary": "结果来自仿真；测试涵盖两项。",
+             "url": "https://example.com/wrong"}]}
+        article = news.wechat.format_article(day, stories, edit, news.plain_text)
+        self.assertTrue(article.startswith("# AI爱好者日报 #1：团队公布新测量\n"))
+        self.assertEqual(article.count(f"]({day}.png)"), 1)
+        self.assertIn("## 01｜团队公布新测量", article)
+        self.assertIn("结果来自仿真。测试涵盖两项。", article)
+        self.assertEqual(news.wechat.archive_stories(article, day)[0]["url"], stories[0]["url"])
+        self.assertEqual(news.wechat.issue_number(date(2026, 12, 11)), 2)
+        edit["items"][0]["id"] = 2
+        with self.assertRaisesRegex(ValueError, "顺序"):
+            news.wechat.format_article(day, stories, edit, news.plain_text)
+        with self.assertRaisesRegex(ValueError, "条目或来源"):
+            news.wechat.archive_stories(markdown.replace("共 1 条", "共 2 条"), day)
+
+    def test_scheduled_wechat_check_requires_both_files(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            folder = Path(workspace)
+            day = news.wechat.FIRST_ISSUE
+            article = folder / f"{day}.md"
+            article.write_text(f"# AI爱好者日报 #1：标题\n")
+            self.assertFalse(news.wechat.complete(folder, day))
+            article.with_suffix(".png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            self.assertTrue(news.wechat.complete(folder, day))
+            article.write_text(f"# AI 新闻日报 · {day}\n")
+            self.assertFalse(news.wechat.complete(folder, day))
+
+    def test_editing_an_archived_report_does_not_relax_research_verification(self):
+        payload = event("print.result", status="finished", result='{"items":[]}')
+        self.assertEqual(news.read_run([payload], require_fetch=False), ({"items": []}, set()))
+        with self.assertRaisesRegex(ValueError, "未成功读取"):
+            news.read_run([payload])
+
+    def test_cover_failure_preserves_the_previous_article_and_image(self):
+        day = news.wechat.FIRST_ISSUE
+        with tempfile.TemporaryDirectory() as workspace:
+            directory = Path(workspace)
+            article, cover = directory / f"{day}.md", directory / f"{day}.png"
+            article.write_text("旧稿", encoding="utf-8")
+            cover.write_bytes(b"old-cover")
+            with patch.object(news.wechat, "draw_cover", side_effect=OSError("字体不可用")):
+                with self.assertRaises(OSError):
+                    news.wechat.save_edition(day, "新稿", {}, directory, directory / "art.jpg")
+            self.assertEqual(article.read_text(encoding="utf-8"), "旧稿")
+            self.assertEqual(cover.read_bytes(), b"old-cover")
+
+    def test_new_day_researches_once_and_retries_an_incomplete_edit(self):
+        day = date(2026, 12, 11)
+        original = (f"# AI 新闻日报 · {day}\n\n北京时间 · 共 1 条\n\n"
+                    "## 1. 模型发布\n\n团队公布了一项测试。\n\n来源 · [发布方](<https://example.com/new>)\n")
+        edit = {"theme": "research", "cover_line": "一次新测试",
+                "items": [{"id": 1, "title": "团队发布模型", "summary": "团队公布了一项测试。"}]}
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            (root / "prompts").mkdir()
+            (root / "prompts/wechat.md").write_text("请改稿", encoding="utf-8")
+            with (
+                patch.object(news, "ROOT", root),
+                patch("sys.argv", ["daily_news", str(day)]),
+                patch.object(news, "latest_deepcode", return_value=contextlib.nullcontext("deepcode")),
+                patch.object(news, "generate", return_value=original) as research,
+                patch.object(news, "ask_deepcode", side_effect=[({}, set()), (edit, set())]) as editor,
+                patch.object(news.wechat, "draw_cover",
+                             side_effect=lambda day, edit, art, path: path.write_bytes(b"\x89PNG\r\n\x1a\n")),
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+            ):
+                news.main()
+            research.assert_called_once_with(day, "deepcode")
+            self.assertEqual(editor.call_count, 2)
+            self.assertTrue(news.wechat.complete(root / "daily", day))
 
     def test_publisher_time_overrules_the_models_local_date(self):
         article = ArticleMetadata()
