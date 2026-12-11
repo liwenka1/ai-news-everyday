@@ -15,8 +15,8 @@ FIRST_ISSUE = date(2026, 12, 10)
 HEADING = re.compile(r"^## (.+)$", re.MULTILINE)
 NUMBERED = re.compile(r"(\d+)(?:\. |｜)(.+)")
 SOURCE = re.compile(r"(.+?)\n\n来源 · \[([^\n]+)\]\(<(https?://[^\s<>]+)>\)", re.DOTALL)
-CREDIT = re.compile(r"^图源 · \[([^\n]+)\]\(<([^<>\s]+)>\) · \[原图\]\(<([^<>\s]+)>\) · "
-                    r"\[使用说明\]\(<([^<>\s]+)>\)$", re.MULTILINE)
+CREDIT = re.compile(r"^图源 · \[([^\n]+)\]\(<([^<>\s]+)>\) · \[原图\]\(<([^<>\s]+)>\)"
+                    r"(?: · \[使用说明\]\(<([^<>\s]+)>\))?$", re.MULTILINE)
 PENDING = "待补图"
 EMPTY = "本期暂无新闻。"
 
@@ -86,7 +86,7 @@ def cover_text(day, cover, plain_text):
     caption = plain_text(cover.caption)
     return (f"![{caption}]({day}.{cover.extension})\n\n{caption}\n\n"
             f"图源 · [{plain_text(cover.credit)}](<{cover.source_url}>) · "
-            f"[原图](<{cover.image_url}>) · [使用说明](<{cover.rights_url}>)")
+            f"[原图](<{cover.image_url}>)")
 
 
 def cover_section(markdown):
@@ -122,8 +122,8 @@ def inspect_edition(markdown, day):
     image = re.match(r"!\[[^\n]+\]\(([^)\s]+)\)\n", block)
     credit = CREDIT.search(block)
     if not stories or not image or not credit or credit[2] != stories[0]["url"]:
-        raise ValueError("封面缺少头条原文、原图或使用说明")
-    for url in credit.group(2, 3, 4):
+        raise ValueError("封面缺少头条原文或原图链接")
+    for url in filter(None, credit.group(2, 3, 4)):
         https_url(url)
     if image[1] not in {f"{day}.{ext}" for ext in EXTENSIONS.values()}:
         raise ValueError("归档引用了不属于本期的图片")

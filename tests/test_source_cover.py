@@ -16,11 +16,9 @@ DAY = wechat.FIRST_ISSUE
 LEAD = {"id": 1, "title": "一项研究", "summary": "团队公布测量结果。", "source": "研究所",
         "url": "https://publisher.example/research"}
 IMAGE = "https://media.example/fig.png?a=1&b=2"
-RIGHTS = "https://publisher.example/media"
 PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==")
-COVER = source_cover.Cover("png", PNG, LEAD["url"], IMAGE, RIGHTS, "研究所", "研究团队发布的结构图。", "发布方提供给媒体报道使用。")
-SELECTION = {"source_url": LEAD["url"], "image_url": IMAGE, "rights_url": RIGHTS, "credit": COVER.credit,
-             "caption": COVER.caption, "rights_basis": COVER.rights_basis}
+COVER = source_cover.Cover("png", PNG, LEAD["url"], IMAGE, "研究所", "研究团队发布的结构图。")
+SELECTION = {"source_url": LEAD["url"], "image_url": IMAGE, "credit": None, "caption": COVER.caption}
 BODY = (f"# AI爱好者日报 #1：编辑改过的标题\n\n## 封面图\n\n待补图\n\n## 01｜{LEAD['title']}\n\n"
         f"{LEAD['summary']}\n\n来源 · [{LEAD['source']}](<{LEAD['url']}>)\n")
 
@@ -46,50 +44,48 @@ class SourceCoverTests(unittest.TestCase):
 
     def test_html_inventory_resolves_image_urls_and_preserves_captions(self):
         page = source_cover.PageImages(LEAD["url"])
-        page.feed('<meta property="og:image" content="/share.jpg"><link rel="license" href="/media">'
+        page.feed('<meta property="og:image" content="/share.jpg">'
                   '<figure><picture><source srcset="data:image/png;base64,QQ== 1w, /small.png 300w, /large.png?auto=a,b 800w"></picture>'
                   '<img src="//media.example/fig.png?a=1&amp;b=2" alt="研究"><figcaption>图为 <b>原始</b> 测量。</figcaption>'
                   '</figure><img src="data:image/png,123">')
         self.assertEqual(page.images[IMAGE]["figcaption"], "图为 原始 测量。")
         self.assertEqual(page.images[IMAGE]["alt"], "研究")
         self.assertIn("https://publisher.example/large.png?auto=a,b", page.images)
-        self.assertEqual(page.usage_links(), [{"url": RIGHTS, "label": "license"}])
         self.assertEqual(len(page.images), 4)
 
-    def test_deepcode_can_request_a_publisher_page_when_its_fetch_tool_fails(self):
+    def test_model_can_select_another_downloadable_image_from_the_same_page(self):
         article = source_cover.PageImages(LEAD["url"])
-        article.feed(f'<p>本次测量见图。</p><img src="{IMAGE}"><a href="/media">媒体使用说明</a>')
-        terms = source_cover.PageImages(RIGHTS)
-        terms.feed('<script>hidden JS</script><p>供媒体报道使用，请注明研究所。</p>')
+        broken = "https://media.example/broken.png"
+        article.feed(f'<p>本次测量见图。</p><img src="{broken}"><img src="{IMAGE}">')
         def choose(binary, prompt, data, *, research, evidence):
-            evidence[news.source_key(LEAD["url"])] = ""
             self.assertIn("本次测量见图", data["source_text"])
-            if "requested_page" not in data:
-                return {"read_url": RIGHTS}, set()
-            self.assertEqual(data["requested_page"]["text"], "供媒体报道使用，请注明研究所。")
+            if "previous_error" not in data:
+                return {"cover": dict(SELECTION, image_url=broken)}, set()
+            self.assertEqual(data["previous_image_url"], broken)
             return {"cover": SELECTION}, set()
-        with (patch.object(source_cover, "page_images", side_effect=[article, terms]) as pages,
+        with (patch.object(source_cover, "page_images", return_value=article) as pages,
               patch.object(news, "ask_deepcode", side_effect=choose), redirect_stderr(StringIO()),
-              patch.object(source_cover, "fetch_public", return_value=(IMAGE, "image/png", PNG)) as download,
+              patch.object(source_cover, "fetch_public", side_effect=[ValueError("HTTP 404"), (IMAGE, "image/png", PNG)]) as download,
               patch.object(source_cover, "image_format", return_value="png")):
             self.assertEqual(news.select_cover(LEAD, "deepcode"), COVER)
-            self.assertEqual([call.args[0] for call in pages.call_args_list], [LEAD["url"], RIGHTS])
-            self.assertEqual(download.call_args.args, (IMAGE,))
+            pages.assert_called_once_with(LEAD["url"])
+            self.assertEqual([call.args[0] for call in download.call_args_list], [broken, IMAGE])
 
-    def test_selection_requires_fetched_lead_rights_and_image_in_that_article(self):
-        fetched = {news.source_key(LEAD["url"]), news.source_key(RIGHTS)}
+    def test_download_requires_the_source_and_image_in_that_article(self):
+        fetched = {news.source_key(LEAD["url"])}
         def verify(selection, candidates, visited, evidence=None):
             return source_cover.verify(selection, LEAD, candidates, visited, evidence or {}, news.source_key)
         with (patch.object(source_cover, "fetch_public", return_value=(IMAGE, "image/png", PNG)) as download,
               patch.object(source_cover, "image_format", return_value="png")):
             with self.assertRaisesRegex(ValueError, "头条原文中"):
                 verify(SELECTION, {}, fetched)
-            with self.assertRaisesRegex(ValueError, "使用说明"):
-                verify(SELECTION, {IMAGE}, {news.source_key(LEAD["url"])})
             with self.assertRaisesRegex(ValueError, "核实本期头条"):
-                verify(dict(SELECTION, source_url=RIGHTS), {IMAGE}, fetched)
+                verify(SELECTION, {IMAGE}, set())
+            with self.assertRaisesRegex(ValueError, "核实本期头条"):
+                verify(dict(SELECTION, source_url="https://publisher.example/other"), {IMAGE}, fetched)
             download.assert_not_called()
             self.assertEqual(verify(SELECTION, {IMAGE}, fetched), COVER)
+            self.assertEqual(verify(dict(SELECTION, credit="摄影者"), {IMAGE}, fetched).credit, "摄影者")
             self.assertEqual(verify(SELECTION, {}, fetched, {news.source_key(LEAD["url"]): f"![图]({IMAGE})"}), COVER)
 
     def test_original_bundle_preserves_bytes_and_hand_edits(self):
@@ -101,6 +97,9 @@ class SourceCoverTests(unittest.TestCase):
             (dest / f"{DAY}.md").write_text(BODY.replace("待补图", f"![旧图]({DAY}.png)"), encoding="utf-8")
             self.assertFalse(wechat.complete(dest, DAY))
             markdown = wechat.with_cover(BODY, wechat.cover_text(DAY, COVER, news.plain_text))
+            self.assertNotIn("使用说明", markdown)
+            legacy = markdown.replace(f"[原图](<{IMAGE}>)", f"[原图](<{IMAGE}>) · [使用说明](<https://publisher.example/media>)")
+            self.assertEqual(wechat.inspect_edition(legacy, DAY), ("original", f"{DAY}.png"))
             wechat.save_edition(DAY, markdown, PNG, bundle)
             hand_edit = (dest / f"{DAY}.md").read_text().replace(LEAD["summary"], "编辑保留的句子。")
             (dest / f"{DAY}.md").write_text(hand_edit, encoding="utf-8")
@@ -141,7 +140,7 @@ class SourceCoverTests(unittest.TestCase):
         gif = b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==") + b"trailer"
         self.assertEqual(source_cover.image_format(gif), "gif")
         with patch.object(source_cover, "fetch_public", return_value=(IMAGE, "image/png", PNG)):
-            verified = source_cover.verify(SELECTION, LEAD, {IMAGE}, {news.source_key(LEAD["url"]), news.source_key(RIGHTS)},
+            verified = source_cover.verify(SELECTION, LEAD, {IMAGE}, {news.source_key(LEAD["url"])},
                                            {}, news.source_key)
             self.assertEqual(verified.data, PNG)
         for invalid in (b"<html>denied</html>", gif[:12]):

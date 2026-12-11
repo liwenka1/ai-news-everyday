@@ -44,10 +44,8 @@ class PageImages(HTMLParser):
         super().__init__()
         self.base = base
         self.images = {}
-        self.links = {}
         self.text = []
         self.hidden = None
-        self.anchor = None
         self.figure = None
         self.in_caption = False
 
@@ -74,10 +72,7 @@ class PageImages(HTMLParser):
             try:
                 url = https_url(urljoin(self.base, a["href"]))
             except ValueError:
-                self.anchor = None
                 return
-            self.anchor = (url, [])
-            self.links.setdefault(url, a.get("title", ""))
             if re.search(r"\.(?:jpe?g|png|gif|webp)$", urlsplit(url).path, re.IGNORECASE):
                 self.add(url, a.get("title"), "原文图片链接")
         elif tag == "figure":
@@ -92,8 +87,6 @@ class PageImages(HTMLParser):
             rel = a.get("rel", "").lower().split()
             if "image_src" in rel:
                 self.add(a.get("href"), "", "页面图片")
-            if "license" in rel and a.get("href"):
-                self.links[urljoin(self.base, a["href"])] = "license"
         elif tag in {"img", "source"}:
             if tag == "img":
                 for key in ("src", "data-src", "data-original"):
@@ -105,8 +98,6 @@ class PageImages(HTMLParser):
         if self.hidden or not data.strip():
             return
         self.text.append(data.strip())
-        if self.anchor is not None:
-            self.anchor[1].append(data.strip())
         if self.in_caption and self.figure is not None:
             self.figure["text"].append(data)
 
@@ -115,12 +106,7 @@ class PageImages(HTMLParser):
             if self.hidden == tag:
                 self.hidden = None
             return
-        if tag == "a" and self.anchor is not None:
-            url, words = self.anchor
-            if words:
-                self.links[url] = " ".join(words)[:200]
-            self.anchor = None
-        elif tag == "figcaption":
+        if tag == "figcaption":
             self.in_caption = False
         elif tag == "figure" and self.figure is not None:
             caption = " ".join(" ".join(self.figure["text"]).split())[:400]
@@ -133,11 +119,6 @@ class PageImages(HTMLParser):
     def excerpt(self):
         text = " ".join(" ".join(self.text).split())
         return text if len(text) <= 28000 else text[:18000] + " […] " + text[-10000:]
-
-    def usage_links(self):
-        terms = r"licen[cs]|copyright|permissions?|media|press|terms|polic|brand|版权|授权|转载|许可|条款|媒体"
-        return [{"url": url, "label": label} for url, label in self.links.items()
-                if url.startswith("https://") and re.search(terms, url + " " + label, re.IGNORECASE)][:40]
 
 
 def page_images(url):
@@ -156,10 +137,8 @@ class Cover:
     data: bytes
     source_url: str
     image_url: str
-    rights_url: str
     credit: str
     caption: str
-    rights_basis: str
 
 
 def image_format(data):
@@ -189,18 +168,13 @@ def verify(selection, lead, candidates, fetched, evidence, key):
         raise ValueError("DeepCode 选图结果格式错误")
     source = https_url(selection.get("source_url"))
     image = https_url(selection.get("image_url"))
-    rights = https_url(selection.get("rights_url"))
     if key(source) != key(lead["url"]) or key(source) not in fetched:
         raise ValueError("DeepCode 未核实本期头条原文")
     if image not in candidates and image not in evidence_urls(evidence.get(key(source), "")):
         raise ValueError("头条原文中未找到这张图的地址")
-    if key(rights) not in fetched:
-        raise ValueError("DeepCode 未读取所引用的图片使用说明")
-    def field_text(field):
-        value = selection.get(field)
-        if not isinstance(value, str) or not value.strip() or len(value) > 400:
-            raise ValueError("图片缺少署名、图注或使用依据")
-        return " ".join(value.split())
-    credit, caption, basis = (field_text(field) for field in ("credit", "caption", "rights_basis"))
+    credit = selection.get("credit") or lead["source"]
+    caption = selection.get("caption")
+    if not all(isinstance(v, str) and v.strip() and len(v) <= 400 for v in (credit, caption)):
+        raise ValueError("图片缺少图源或图注")
     _, _, data = fetch_public(image, accept="image/*", limit=20 * 1024 * 1024)
-    return Cover(image_format(data), data, lead["url"], image, rights, credit, caption, basis)
+    return Cover(image_format(data), data, lead["url"], image, " ".join(credit.split()), " ".join(caption.split()))

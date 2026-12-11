@@ -131,7 +131,9 @@ def render(day, answer, fetched, lookup_time=None):
 
 
 def ask_deepcode(binary, prompt, data, *, research, evidence=None):
-    online = research or evidence is not None
+    allowed_tools = "web_search,fetch_url" if research else ""
+    if evidence is not None:
+        allowed_tools = "fetch_url"
     with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events:
         process = subprocess.run(
             [
@@ -139,7 +141,7 @@ def ask_deepcode(binary, prompt, data, *, research, evidence=None):
                 "--output-format", "stream-json", "--timeout", "900" if research else "240",
             ],
             cwd=workspace,
-            env={**os.environ, "DEEP_CODE_APPROVAL_AUTO_ALLOW": "web_search,fetch_url" if online else ""},
+            env={**os.environ, "DEEP_CODE_APPROVAL_AUTO_ALLOW": allowed_tools},
             input=json.dumps(data, ensure_ascii=False),
             encoding="utf-8",
             stdout=events,
@@ -196,41 +198,27 @@ def select_cover(lead, binary):
     prompt = (ROOT / "prompts/source-cover.md").read_text(encoding="utf-8")
     data = {"lead": lead}
     candidates = {}
-    page = None
-    supplied = set()
+    lead_key = source_key(lead["url"])
+    visited = set()
     try:
         page = source_cover.page_images(lead["url"])
         candidates = page.images
         data["page_images"] = list(candidates.values())[:80]
         data["source_text"] = page.excerpt()
-        data["publisher_links"] = page.usage_links()
-        if data["source_text"]:
-            supplied.add(source_key(lead["url"]))
+        if candidates or data["source_text"]:
+            visited.add(lead_key)
     except source_cover.READ_ERRORS as error:
         print(f"未能提取头条网页图片索引，交由 DeepCode 读取原文：{error}", file=sys.stderr)
     print(f"DeepCode 正在头条原文中选图：{lead['url']}", file=sys.stderr)
     evidence = {}
-    visited = set()
     for attempt in range(2):
         try:
             answer, fetched = ask_deepcode(binary, prompt, data, research=False, evidence=evidence)
             visited.update(fetched)
             if not isinstance(answer, dict):
                 raise ValueError("选图结果应为 JSON 对象")
-            lead_key = source_key(lead["url"])
-            if lead_key not in evidence:
+            if lead_key not in visited and lead_key not in evidence:
                 raise ValueError("本轮没有通过 fetch_url 打开头条原文")
-            if "read_url" in answer and attempt == 0:
-                url = source_cover.https_url(answer["read_url"])
-                if page is None or url not in page.links:
-                    raise ValueError("申请读取的使用说明不在头条原文中")
-                excerpt = source_cover.page_images(url).excerpt()
-                if not excerpt:
-                    raise ValueError("使用说明没有可读正文")
-                data["requested_page"] = {"url": url, "text": excerpt}
-                supplied.add(source_key(url))
-                print(f"已按 DeepCode 的请求提供发布方使用说明：{url}", file=sys.stderr)
-                continue
             if "cover" not in answer:
                 raise ValueError("没有返回 cover 字段")
             if answer["cover"] is None:
@@ -238,13 +226,12 @@ def select_cover(lead, binary):
                 if not isinstance(reason, str) or not reason.strip():
                     raise ValueError("缺少待补图原因")
                 status = "已读取头条" if lead_key in visited else "头条读取失败"
-                if lead_key in supplied:
-                    status = "已提供头条正文"
                 print(f"待补图（{status}）：{' '.join(reason.split())[:400]}", file=sys.stderr)
                 return None
-            cover = source_cover.verify(answer["cover"], lead, candidates, visited | supplied, evidence, source_key)
+            if isinstance(answer["cover"], dict):
+                data["previous_image_url"] = answer["cover"].get("image_url")
+            cover = source_cover.verify(answer["cover"], lead, candidates, visited, evidence, source_key)
             print(f"已核验原图：{cover.image_url}（署名：{cover.credit}）", file=sys.stderr)
-            print(f"图片使用依据：{cover.rights_basis} {cover.rights_url}", file=sys.stderr)
             return cover
         except (*source_cover.READ_ERRORS, subprocess.SubprocessError) as error:
             if attempt:
