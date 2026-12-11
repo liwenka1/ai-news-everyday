@@ -12,7 +12,7 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 
-from . import wechat
+from . import source_cover, wechat
 from .deepcode_cli import latest_deepcode
 from .news_sources import BEIJING, collect_leads
 from .publication_time import publisher_timestamp
@@ -42,7 +42,7 @@ def source_key(url):
     return (parts.scheme, parts.netloc.lower(), parts.path.rstrip("/"), parts.query)
 
 
-def read_run(events, require_fetch=True):
+def read_run(events, require_fetch=True, evidence=None):
     """Bind each cited URL to a successful fetch in this particular DeepCode turn."""
     requests = {}
     fetched = set()
@@ -53,11 +53,16 @@ def read_run(events, require_fetch=True):
         if kind == "tool.started" and payload["tool_name"] == "fetch_url":
             arguments = payload["arguments"]
             if isinstance(arguments, dict):
-                requests[payload["tool_call_id"]] = arguments.get("url")
+                url = arguments.get("url")
+                requests[payload["tool_call_id"]] = url
+                if evidence is not None and (key := source_key(url)):
+                    evidence.setdefault(key, "")
         elif kind == "tool.finished" and payload["result"]["status"] == "success":
             url = requests.pop(payload["tool_call_id"], None)
             if url and (key := source_key(url)):
                 fetched.add(key)
+                if evidence is not None:
+                    evidence[key] = json.dumps(payload["result"], ensure_ascii=False)
         elif kind == "print.result":
             report = payload
     if not report or report.get("status") != "finished":
@@ -125,7 +130,8 @@ def render(day, answer, fetched, lookup_time=None):
     return f"{heading}\n\n{body}\n"
 
 
-def ask_deepcode(binary, prompt, data, *, research):
+def ask_deepcode(binary, prompt, data, *, research, evidence=None):
+    online = research or evidence is not None
     with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryFile(mode="w+", encoding="utf-8") as events:
         process = subprocess.run(
             [
@@ -133,13 +139,13 @@ def ask_deepcode(binary, prompt, data, *, research):
                 "--output-format", "stream-json", "--timeout", "900" if research else "240",
             ],
             cwd=workspace,
-            env={**os.environ, "DEEP_CODE_APPROVAL_AUTO_ALLOW": "web_search,fetch_url" if research else ""},
+            env={**os.environ, "DEEP_CODE_APPROVAL_AUTO_ALLOW": "web_search,fetch_url" if online else ""},
             input=json.dumps(data, ensure_ascii=False),
             encoding="utf-8",
             stdout=events,
         )
         events.seek(0)
-        result = read_run(events, require_fetch=research)
+        result = read_run(events, require_fetch=research, evidence=evidence)
         process.check_returncode()
         return result
 
@@ -171,15 +177,14 @@ def archive(day, markdown, directory):
 
 def edit_for_wechat(day, stories, binary):
     if not stories:
-        edit = {"theme": "industry", "cover_line": "今天的新闻观察", "items": []}
-        return wechat.format_article(day, stories, edit, plain_text), edit
+        return wechat.format_article(day, stories, {"items": []}, plain_text)
     print(f"DeepCode 正在编辑 {len(stories)} 条已核验的新闻", file=sys.stderr)
     prompt = (ROOT / "prompts/wechat.md").read_text(encoding="utf-8")
     data = {"date": str(day), "items": stories}
     for attempt in range(2):
         edit, _ = ask_deepcode(binary, prompt, data, research=False)
         try:
-            return wechat.format_article(day, stories, edit, plain_text), edit
+            return wechat.format_article(day, stories, edit, plain_text)
         except ValueError as error:
             if attempt:
                 raise
@@ -187,11 +192,74 @@ def edit_for_wechat(day, stories, binary):
             prompt += f"\n请修正上一稿的问题：{error}"
 
 
+def select_cover(lead, binary):
+    prompt = (ROOT / "prompts/source-cover.md").read_text(encoding="utf-8")
+    data = {"lead": lead}
+    candidates = {}
+    page = None
+    supplied = set()
+    try:
+        page = source_cover.page_images(lead["url"])
+        candidates = page.images
+        data["page_images"] = list(candidates.values())[:80]
+        data["source_text"] = page.excerpt()
+        data["publisher_links"] = page.usage_links()
+        if data["source_text"]:
+            supplied.add(source_key(lead["url"]))
+    except source_cover.READ_ERRORS as error:
+        print(f"未能提取头条网页图片索引，交由 DeepCode 读取原文：{error}", file=sys.stderr)
+    print(f"DeepCode 正在头条原文中选图：{lead['url']}", file=sys.stderr)
+    evidence = {}
+    visited = set()
+    for attempt in range(2):
+        try:
+            answer, fetched = ask_deepcode(binary, prompt, data, research=False, evidence=evidence)
+            visited.update(fetched)
+            if not isinstance(answer, dict):
+                raise ValueError("选图结果应为 JSON 对象")
+            lead_key = source_key(lead["url"])
+            if lead_key not in evidence:
+                raise ValueError("本轮没有通过 fetch_url 打开头条原文")
+            if "read_url" in answer and attempt == 0:
+                url = source_cover.https_url(answer["read_url"])
+                if page is None or url not in page.links:
+                    raise ValueError("申请读取的使用说明不在头条原文中")
+                excerpt = source_cover.page_images(url).excerpt()
+                if not excerpt:
+                    raise ValueError("使用说明没有可读正文")
+                data["requested_page"] = {"url": url, "text": excerpt}
+                supplied.add(source_key(url))
+                print(f"已按 DeepCode 的请求提供发布方使用说明：{url}", file=sys.stderr)
+                continue
+            if "cover" not in answer:
+                raise ValueError("没有返回 cover 字段")
+            if answer["cover"] is None:
+                reason = answer.get("reason")
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError("缺少待补图原因")
+                status = "已读取头条" if lead_key in visited else "头条读取失败"
+                if lead_key in supplied:
+                    status = "已提供头条正文"
+                print(f"待补图（{status}）：{' '.join(reason.split())[:400]}", file=sys.stderr)
+                return None
+            cover = source_cover.verify(answer["cover"], lead, candidates, visited | supplied, evidence, source_key)
+            print(f"已核验原图：{cover.image_url}（署名：{cover.credit}）", file=sys.stderr)
+            print(f"图片使用依据：{cover.rights_basis} {cover.rights_url}", file=sys.stderr)
+            return cover
+        except (*source_cover.READ_ERRORS, subprocess.SubprocessError) as error:
+            if attempt:
+                print(f"待补图：{error}", file=sys.stderr)
+            else:
+                data["previous_error"] = str(error)
+                print(f"请求 DeepCode 重新核对选图：{error}", file=sys.stderr)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="生成指定日期的中文 AI 新闻日报，默认取北京时间昨天")
     parser.add_argument("date", nargs="?", help="YYYY-MM-DD")
     parser.add_argument("--plan", choices=("missing", "regenerate"), help="只输出本期需要生成的日期")
-    parser.add_argument("--from-archive", action="store_true", help="沿用这一期已归档的新闻和原文链接改稿")
+    parser.add_argument("--from-archive", action="store_true", help="沿用已归档条目和原文，保留公众号正文并重新选图")
     args = parser.parse_args()
     day = report_date(args.date, os.environ.get("AI_NEWS_RUN_CREATED_AT"))
     directory = ROOT / "daily"
@@ -211,8 +279,10 @@ def main():
             else:
                 markdown = generate(day, binary)
             stories = wechat.archive_stories(markdown, day)
-            article, edit = edit_for_wechat(day, stories, binary)
-            target = wechat.save_edition(day, article, edit, directory, ROOT / "assets/cover-art.jpg")
+            article = markdown if wechat.is_edition(markdown, day) else edit_for_wechat(day, stories, binary)
+            cover = select_cover(stories[0], binary) if stories else None
+            block = wechat.cover_text(day, cover, plain_text) if cover else (wechat.PENDING if stories else wechat.EMPTY)
+            target = wechat.save_edition(day, wechat.with_cover(article, block), cover.data if cover else None, directory)
     print(target.relative_to(ROOT))
 
 
