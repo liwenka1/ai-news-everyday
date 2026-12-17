@@ -1,0 +1,8 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "python3 -m scripts.build_site",
+  "outputDirectory": "dist",
+  "trailingSlash": true
+}

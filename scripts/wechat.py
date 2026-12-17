@@ -29,15 +29,17 @@ def is_edition(markdown, day):
     return markdown.startswith(f"# AI爱好者日报 #{issue_number(day)}：")
 
 
+def archive_text(text):
+    """Undo plain_text escaping before rendering an archived field."""
+    return unescape(re.sub(r"\\([\\`*_~\[\]|])", r"\1", text))
+
+
 def archive_stories(markdown, day):
     header = markdown.split("\n## ", 1)[0]
     if not is_edition(markdown, day) and header.splitlines()[:1] != [f"# AI 新闻日报 · {day}"]:
         raise ValueError("归档日期或期号不符")
     count = re.search(r"^(?:\d{4}-\d{2}-\d{2} · )?北京时间 · 共 (\d+) 条(?: · .*)?$", header, re.MULTILINE)
     headings = list(HEADING.finditer(markdown))
-
-    def original(text):
-        return unescape(re.sub(r"\\([\\`*_~\[\]|])", r"\1", text))
 
     stories = []
     for i, heading in enumerate(headings):
@@ -50,8 +52,8 @@ def archive_stories(markdown, day):
         body = SOURCE.fullmatch(markdown[heading.end():end].strip())
         if not body:
             raise ValueError("归档中的条目或来源不完整")
-        stories.append(dict(id=int(entry[1]), title=original(entry[2]), summary=original(body[1]),
-                            source=original(body[2]), url=body[3]))
+        stories.append(dict(id=int(entry[1]), title=archive_text(entry[2]), summary=archive_text(body[1]),
+                            source=archive_text(body[2]), url=body[3]))
     if (len(stories) > 10 or (count and len(stories) != int(count[1])) or
             (not stories and not count and EMPTY not in markdown)):
         raise ValueError("归档中的条目或来源不完整")
