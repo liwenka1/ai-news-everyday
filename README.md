@@ -4,6 +4,12 @@ GitHub Actions 每天按北京时间 00:00 调度，用 `@liwenkai/deepcode@late
 
 《AI爱好者日报》从 2026-12-10 的第 1 期开始。每期标题带期号和头条，按新闻日期逐日递增。DeepCode 从头条原文选一张能说明新闻的图，写一句中文图注。脚本核对出处，下载原图并按原格式归档。Markdown 的「封面图」附图源和原图链接，发公众号时用同一个文件作封面和正文开屏。
 
+## 订阅全文 RSS
+
+把 [https://daily.liwenkai.fun/rss.xml](https://daily.liwenkai.fun/rss.xml) 添加到 RSS 阅读器，或点击[日报网站](https://daily.liwenkai.fun/)右上角的 RSS 图标复制地址。首页和每期详情页都支持 RSS 自动发现。
+
+订阅保留最近 30 期，每期一条，包含已归档的封面和图注、全部新闻标题、中文摘要和原文链接。发布时间按新闻日期次日北京时间 00:00 计算。补图和修订沿用同一期的链接、标识和发布时间。
+
 ## 本地预览网站
 
 在仓库根目录运行以下命令，然后打开 [本地预览](http://127.0.0.1:4173/)。
@@ -14,6 +20,8 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory dist
 ```
 
 网站构建只用 Python 标准库，直接读取 `daily/` 中的 Markdown 和封面，无需配置密钥。首页按日期倒序排列，每期的列表标题和正文标题都取自 Markdown 第一行。更新归档或修改 [网页样式](website/style.css) 后，重新运行第一条命令并刷新浏览器即可。
+
+构建会同时生成 `dist/rss.xml`。订阅和图片链接默认使用 `https://daily.liwenkai.fun`。要在本地测试完整订阅流程，可用 `SITE_URL=http://127.0.0.1:4173 python3 -m scripts.build_site` 构建，再打开[本地订阅源](http://127.0.0.1:4173/rss.xml)。
 
 在 Vercel 导入仓库时，保留仓库根目录作为项目目录。[vercel.json](vercel.json) 已指定构建命令和静态输出目录 `dist/`。
 

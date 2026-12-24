@@ -6,6 +6,7 @@
   <title>$title</title>
   <meta name="description" content="$description">
   <link rel="icon" href="${root}sun.svg" type="image/svg+xml">
+  <link rel="alternate" type="application/rss+xml" title="AI爱好者日报" href="$feed_url">
   <script>
     const page = document.documentElement;
     let theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -17,15 +18,24 @@
 <body class="$view">
   <header class="masthead">
     $heading
-    <button id="theme" aria-label="深色模式" title="切换明暗模式" hidden>
-      <svg class="moon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M20.7 14.5A9 9 0 0 1 9.5 3.3a9 9 0 1 0 11.2 11.2Z"/>
-      </svg>
-      <svg class="sun" viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="4"/>
-        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
-      </svg>
-    </button>
+    <div class="actions">
+      <a id="rss" href="$feed_url" aria-label="复制 RSS 订阅地址" title="复制 RSS 订阅地址">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="5" cy="19" r="2" fill="currentColor" stroke="none"/>
+          <path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/>
+        </svg>
+      </a>
+      <span id="rss-status" role="status"></span>
+      <button id="theme" aria-label="深色模式" title="切换明暗模式" hidden>
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M20.7 14.5A9 9 0 0 1 9.5 3.3a9 9 0 1 0 11.2 11.2Z"/>
+        </svg>
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/>
+          <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+        </svg>
+      </button>
+    </div>
   </header>
   <main>
     $content
@@ -40,6 +50,22 @@
       page.dataset.theme = theme;
       toggle.setAttribute("aria-pressed", theme === "dark");
       try { localStorage.setItem("theme", theme); } catch {}
+    };
+
+    const rss = document.getElementById("rss");
+    const feedback = document.getElementById("rss-status");
+    let dismiss;
+    rss.onclick = async (event) => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      try {
+        await navigator.clipboard.writeText(rss.href);
+        feedback.textContent = "已复制 RSS 订阅地址";
+        clearTimeout(dismiss);
+        dismiss = setTimeout(() => { feedback.textContent = ""; }, 2200);
+      } catch {
+        window.prompt("请手动复制 RSS 订阅地址", rss.href);
+      }
     };
   </script>
 </body>

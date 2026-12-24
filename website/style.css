@@ -52,15 +52,34 @@ img, svg { display: block; }
 }
 .masthead h1 span { font-family: Georgia, serif; letter-spacing: -.045em; margin-right: .16em; }
 .masthead img { width: 1.14em; margin-right: .36em; }
+.actions {
+  display: flex;
+  align-items: center;
+  position: relative;
+  margin-right: -11px;
+}
+#rss, #theme { padding: 11px; }
+#rss { color: var(--accent); }
+#rss svg { stroke-width: 2.3; }
+#rss-status:not(:empty) {
+  position: absolute;
+  top: 100%;
+  right: 11px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: .8125rem;
+  white-space: nowrap;
+  padding: .45rem .75rem;
+  border-radius: .375rem;
+  pointer-events: none;
+}
 #theme {
   background: transparent;
   color: var(--text);
-  padding: 11px;
-  margin-right: -11px;
   border: 0;
   cursor: pointer;
 }
-#theme svg {
+.actions svg {
   width: 22px;
   height: 22px;
   fill: none;
@@ -178,6 +197,7 @@ nav [rel=next] { grid-column: 3; text-align: right; }
 
 @media (hover: hover) {
   a:hover, .entry:hover h2, #theme:hover { color: var(--accent); }
+  #rss:hover { color: var(--ink); }
   .entry:hover { color: inherit; }
 }
 @media (max-width: 600px) {
